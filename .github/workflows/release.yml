@@ -1,0 +1,99 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Determine version
+        id: version
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Build AudioDivert.app
+        run: |
+          APP="build/AudioDivert.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+
+          swiftc -O -swift-version 5 \
+            -sdk "$(xcrun --show-sdk-path)" \
+            -target arm64-apple-macosx14.2 \
+            -o "$APP/Contents/MacOS/AudioDivert" \
+            AudioDivert/*.swift
+
+          python3 - <<'PY'
+          import struct, pathlib
+          base = pathlib.Path("AudioDivert/Assets.xcassets/AppIcon.appiconset")
+          entries = [
+              (b"icp4", base / "16.png"),
+              (b"icp5", base / "32.png"),
+              (b"icp6", base / "64.png"),
+              (b"ic07", base / "128.png"),
+              (b"ic08", base / "256.png"),
+              (b"ic09", base / "512.png"),
+              (b"ic10", base / "1024.png"),
+          ]
+          chunks = [t + struct.pack(">I", len(p.read_bytes()) + 8) + p.read_bytes() for t, p in entries]
+          body = b"".join(chunks)
+          icns = b"icns" + struct.pack(">I", len(body) + 8) + body
+          pathlib.Path("build/AudioDivert.app/Contents/Resources/AppIcon.icns").write_bytes(icns)
+          PY
+
+          cat > "$APP/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+          	<key>CFBundleDisplayName</key>
+          	<string>Audio Divert</string>
+          	<key>CFBundleExecutable</key>
+          	<string>AudioDivert</string>
+          	<key>CFBundleIconFile</key>
+          	<string>AppIcon</string>
+          	<key>CFBundleIdentifier</key>
+          	<string>com.gauravvyadav.AudioDivert</string>
+          	<key>CFBundleName</key>
+          	<string>AudioDivert</string>
+          	<key>CFBundlePackageType</key>
+          	<string>APPL</string>
+          	<key>CFBundleShortVersionString</key>
+          	<string>${{ steps.version.outputs.version }}</string>
+          	<key>CFBundleVersion</key>
+          	<string>${{ github.run_number }}</string>
+          	<key>LSMinimumSystemVersion</key>
+          	<string>14.2</string>
+          	<key>LSUIElement</key>
+          	<true/>
+          	<key>NSAudioCaptureUsageDescription</key>
+          	<string>Audio Divert needs System Audio Recording permission to route per-app audio to your speakers.</string>
+          </dict>
+          </plist>
+          EOF
+
+          codesign --force --deep --sign - \
+            --entitlements AudioDivert/AudioDivert.entitlements \
+            "$APP"
+
+      - name: Package AudioDivert.zip
+        run: |
+          ditto -c -k --keepParent build/AudioDivert.app AudioDivert.zip
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: AudioDivert.zip
+          generate_release_notes: true
