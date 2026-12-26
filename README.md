@@ -2,9 +2,11 @@
 
 A native macOS menu bar utility for routing per-app audio to individual or multiple output devices simultaneously using **CoreAudio Process Taps** — with no virtual audio drivers and no Screen Recording permission.
 
-![macOS 14.2+](https://img.shields.io/badge/macOS-14.2%2B-0071E3?style=flat-square&logo=apple)
-![Swift 5](https://img.shields.io/badge/Swift-5-F05138?style=flat-square&logo=swift&logoColor=white)
-![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)
+<p>
+  <img alt="macOS 14.2+" src="https://img.shields.io/badge/macOS-14.2+-0071E3?style=flat-square&logo=apple&logoColor=white" />
+  <img alt="Swift 5" src="https://img.shields.io/badge/Swift-5-F05138?style=flat-square&logo=swift&logoColor=white" />
+  <img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-green?style=flat-square" />
+</p>
 
 ---
 
@@ -14,14 +16,20 @@ macOS only lets you choose one system-wide output device at a time. **Audio Dive
 
 Because it uses macOS 14.2's native `AudioHardwareCreateProcessTap` (`CATapDescription`) API and private CoreAudio Aggregate Devices, your system default output is never hijacked and no kernel extensions or virtual drivers (like BlackHole) are required.
 
+## Screenshots
+
+| Apps Routing | Multi-Speaker Selector | Speakers & Volume |
+| :---: | :---: | :---: |
+| ![Apps Routing](docs/screenshots/apps-routing.png) | ![Multi-Speaker Selector](docs/screenshots/multi-speaker-select.png) | ![Speakers](docs/screenshots/speakers.png) |
+
 ## Features
 
-- **Per-App Output Routing** — Route individual apps (including Safari, Chrome, and Chromium PWAs) to any connected output device.
+- **Per-App Output Routing** — Route individual apps (including Safari, Chrome, and Chromium PWAs) to one or multiple specific output devices using a multi-select speaker popover.
 - **Multi-Speaker Mode** — Play system and app audio on all selected speakers simultaneously with hardware drift compensation. Toggling it off automatically restores each app's saved single-speaker route.
 - **Per-App & Per-Speaker Volume** — Real-time volume sliders and mute controls for every routed app and speaker, including HDMI/DisplayPort displays via software gain scaling.
 - **Global Mute** — Mute or unmute every app and output device in one click.
 - **Active Audio Detection** — Detects apps currently playing audio (`kAudioProcessPropertyIsRunningOutput`), highlights them with a **Playing** badge, and floats them to the top.
-- **Native macOS Design** — Adapts cleanly to Light and Dark Mode using standard macOS colors and controls, with a pin option to keep the popover open.
+- **Native macOS Design** — Adapts cleanly to Light and Dark Mode using standard macOS colors and controls.
 - **Resilient & Lightweight** — Handles device hot-plugging, app termination, and sleep/wake cycles cleanly with zero third-party runtime dependencies.
 
 ## Requirements
@@ -36,9 +44,11 @@ Because it uses macOS 14.2's native `AudioHardwareCreateProcessTap` (`CATapDescr
 1. Download `AudioDivert.zip` from the [latest release](https://github.com/gauravvyadav/AudioDivert/releases/latest).
 2. Unzip and move **AudioDivert.app** into `/Applications`.
 3. If macOS displays a Gatekeeper warning (releases are ad-hoc signed rather than notarized), clear the quarantine attribute once:
+
    ```bash
    xattr -cr /Applications/AudioDivert.app
    ```
+
 4. Launch **Audio Divert** and grant **System Audio Recording** permission when prompted.
 
 ### Build from Source

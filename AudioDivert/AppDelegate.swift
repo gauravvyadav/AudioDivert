@@ -6,11 +6,6 @@ import UserNotifications
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var statusItem: NSStatusItem?
     var popover: NSPopover?
-    var isPinned: Bool = false {
-        didSet {
-            popover?.behavior = isPinned ? .applicationDefined : .transient
-        }
-    }
 
     private var cancellables = Set<AnyCancellable>()
     private lazy var inactiveMenuBarImage: NSImage = makeAudioDivertMenuBarImage(active: false)
@@ -33,7 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let popover = NSPopover()
         popover.contentSize = NSSize(width: 420, height: 540)
-        popover.behavior = isPinned ? .applicationDefined : .transient
+        popover.behavior = .transient
         popover.contentViewController = NSHostingController(rootView: ContentView())
         self.popover = popover
 
@@ -41,7 +36,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.togglePopover()
         }
 
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        if Bundle.main.bundleIdentifier != nil {
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        }
 
         Task {
             await AudioRoutingEngine.shared.start()

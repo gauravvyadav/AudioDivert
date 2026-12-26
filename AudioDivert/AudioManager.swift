@@ -17,13 +17,24 @@ struct AudioDevice: Identifiable, Equatable {
 struct AppAudioRoute: Identifiable {
     let id: pid_t  // use app pid instead of UUID
     var app: RunningApp
-    var outputDevice: AudioDevice?
+    var outputDevices: [AudioDevice] = []
     var routeToAllSpeakers: Bool = false
     var volume: Float = 1.0
     var isMuted: Bool = false
 
     var isRouted: Bool {
-        routeToAllSpeakers || outputDevice != nil
+        routeToAllSpeakers || !outputDevices.isEmpty
+    }
+
+    var routeSummary: String {
+        if routeToAllSpeakers {
+            return "All Selected"
+        }
+        switch outputDevices.count {
+        case 0: return "Default"
+        case 1: return outputDevices[0].name
+        default: return "\(outputDevices.count) speakers"
+        }
     }
 }
 
@@ -38,8 +49,6 @@ struct RunningApp: Identifiable {
 final class AudioManager: NSObject, ObservableObject {
     @Published var outputDevices: [AudioDevice] = []
     @Published var selectedSpeakerIDs: Set<AudioDeviceID> = []
-    @Published var primaryDeviceID: AudioDeviceID = 0
-    @Published var runningApps: [RunningApp] = []
     @Published var routes: [AppAudioRoute] = []
     @Published var playingBundleIDs: Set<String> = []
     @Published var isAllMuted: Bool = false
@@ -58,8 +67,6 @@ final class AudioManager: NSObject, ObservableObject {
     private let routesKey = "savedRoutes"
     private let selectedSpeakerUIDsKey = "selectedSpeakerUIDs"
     private let selectedSpeakerNamesKey = "selectedSpeakerNames"
-    private let primaryDeviceUIDKey = "primaryDeviceUID"
-    private let primaryDeviceIDKey = "primaryDeviceID"
 
     private static let fallbackAppIcon: NSImage = {
         NSImage(systemSymbolName: "app.dashed", accessibilityDescription: "Application") ?? NSImage()
@@ -68,7 +75,6 @@ final class AudioManager: NSObject, ObservableObject {
     override init() {
         super.init()
         fetchDevices()
-        loadPrimaryDevice()
         fetchRunningApps()
         startPlayingAudioMonitor()
     }
@@ -167,11 +173,6 @@ final class AudioManager: NSObject, ObservableObject {
 
         self.outputDevices = devices
         loadSelectedSpeakers()
-
-        // Ensure primary device still points to a connected output device
-        if primaryDeviceID == 0 || !devices.contains(where: { $0.id == primaryDeviceID }) {
-            loadPrimaryDevice()
-        }
     }
 
     var selectedOutputDevices: [AudioDevice] {
@@ -215,35 +216,6 @@ final class AudioManager: NSObject, ObservableObject {
         }
     }
 
-    func setPrimaryDevice(_ deviceID: AudioDeviceID) {
-        primaryDeviceID = deviceID
-        UserDefaults.standard.set(Int(deviceID), forKey: primaryDeviceIDKey)
-        if let device = outputDevices.first(where: { $0.id == deviceID }) {
-            UserDefaults.standard.set(device.uid, forKey: primaryDeviceUIDKey)
-        }
-    }
-
-    func loadPrimaryDevice() {
-        if let savedUID = UserDefaults.standard.string(forKey: primaryDeviceUIDKey),
-           let matched = outputDevices.first(where: { $0.uid == savedUID }) {
-            primaryDeviceID = matched.id
-            return
-        }
-
-        let savedID = AudioDeviceID(UserDefaults.standard.integer(forKey: primaryDeviceIDKey))
-        if savedID != 0 && outputDevices.contains(where: { $0.id == savedID }) {
-            primaryDeviceID = savedID
-        } else {
-            let systemID = AudioRoutingEngine.shared.getSystemOutputDevice()
-            if outputDevices.contains(where: { $0.id == systemID }) {
-                primaryDeviceID = systemID
-            } else {
-                primaryDeviceID = outputDevices.first?.id ?? 0
-            }
-        }
-        AppLog.devices.debug("Primary device loaded: \(self.primaryDeviceID)")
-    }
-
     // MARK: - Running Apps & Routes
 
     func fetchRunningApps() {
@@ -264,12 +236,10 @@ final class AudioManager: NSObject, ObservableObject {
             }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
 
-        self.runningApps = apps
-
         var newlyAddedPIDs: Set<pid_t> = []
         for app in apps {
             if !self.routes.contains(where: { $0.id == app.id }) {
-                self.routes.append(AppAudioRoute(id: app.id, app: app, outputDevice: nil))
+                self.routes.append(AppAudioRoute(id: app.id, app: app))
                 newlyAddedPIDs.insert(app.id)
             }
         }
@@ -282,32 +252,51 @@ final class AudioManager: NSObject, ObservableObject {
         }
     }
 
-    func setRouteDevice(_ device: AudioDevice?, for routeID: pid_t) {
+    func setRouteDefault(for routeID: pid_t) {
         guard let index = routes.firstIndex(where: { $0.id == routeID }) else { return }
         routes[index].routeToAllSpeakers = false
-        routes[index].outputDevice = device
+        routes[index].outputDevices = []
+        applyRoute(routes[index])
+        saveRoutes()
+    }
+
+    func toggleRouteDevice(_ device: AudioDevice, for routeID: pid_t) {
+        guard let index = routes.firstIndex(where: { $0.id == routeID }) else { return }
+        routes[index].routeToAllSpeakers = false
+        if let existingIdx = routes[index].outputDevices.firstIndex(where: { $0.id == device.id }) {
+            routes[index].outputDevices.remove(at: existingIdx)
+        } else {
+            routes[index].outputDevices.append(device)
+        }
         applyRoute(routes[index])
         saveRoutes()
     }
 
     func setRouteAllSpeakers(for routeID: pid_t) {
         guard let index = routes.firstIndex(where: { $0.id == routeID }) else { return }
-        routes[index].outputDevice = nil
+        routes[index].outputDevices = []
         routes[index].routeToAllSpeakers = true
         applyRoute(routes[index])
         saveRoutes()
     }
 
     func applyRoute(_ route: AppAudioRoute) {
-        let targetName = route.routeToAllSpeakers ? "All Speakers" : (route.outputDevice?.name ?? "default")
+        let targetName: String
+        if route.routeToAllSpeakers {
+            targetName = "All Speakers"
+        } else if !route.outputDevices.isEmpty {
+            targetName = route.outputDevices.map(\.name).joined(separator: ", ")
+        } else {
+            targetName = "default"
+        }
         AppLog.routing.info("applyRoute: \(route.app.name, privacy: .public) → \(targetName, privacy: .public)")
 
         Task {
             do {
                 if route.routeToAllSpeakers {
                     try await AudioRoutingEngine.shared.startRouting(app: route.app, toDevices: selectedOutputDevices)
-                } else if let device = route.outputDevice {
-                    try await AudioRoutingEngine.shared.startRouting(app: route.app, to: device)
+                } else if !route.outputDevices.isEmpty {
+                    try await AudioRoutingEngine.shared.startRouting(app: route.app, toDevices: route.outputDevices)
                 } else {
                     await AudioRoutingEngine.shared.stopRouting(for: route.app)
                 }
@@ -316,7 +305,7 @@ final class AudioManager: NSObject, ObservableObject {
                 reportError("Couldn't route \(route.app.name): \(error.localizedDescription)")
                 // Revert UI state on failure so the popover reflects actual routing state
                 if let idx = routes.firstIndex(where: { $0.id == route.id }) {
-                    routes[idx].outputDevice = nil
+                    routes[idx].outputDevices = []
                     routes[idx].routeToAllSpeakers = false
                     saveRoutes()
                 }
@@ -382,20 +371,35 @@ final class AudioManager: NSObject, ObservableObject {
                     "isMuted": route.isMuted
                 ]
             }
-            guard let device = route.outputDevice else { return nil }
+            guard !route.outputDevices.isEmpty else { return nil }
+            let encodedDevices: [[String: Any]] = route.outputDevices.map { device in
+                [
+                    "deviceUID": device.uid,
+                    "deviceID": device.id,
+                    "deviceName": device.name,
+                    "transportType": device.transportType
+                ]
+            }
             return [
                 "appBundleID": route.app.bundleIdentifier,
                 "appName": route.app.name,
-                "deviceUID": device.uid,
-                "deviceID": device.id,
-                "deviceName": device.name,
-                "transportType": device.transportType,
+                "devices": encodedDevices,
                 "volume": route.volume,
                 "isMuted": route.isMuted
             ]
         }
         UserDefaults.standard.set(data, forKey: routesKey)
         AppLog.routing.debug("Saved \(data.count) route(s)")
+    }
+
+    private func resolveDevice(from entry: [String: Any]) -> AudioDevice? {
+        let savedUID = entry["deviceUID"] as? String
+        let savedID = (entry["deviceID"] as? NSNumber)?.uint32Value
+        let savedName = entry["deviceName"] as? String
+
+        return savedUID.flatMap { uid in outputDevices.first(where: { $0.uid == uid }) } ??
+            savedID.flatMap { id in outputDevices.first(where: { $0.id == id }) } ??
+            savedName.flatMap { name in outputDevices.first(where: { $0.name == name }) }
     }
 
     /// Restores saved routes. When `onlyForPIDs` is provided, only initializes
@@ -426,27 +430,31 @@ final class AudioManager: NSObject, ObservableObject {
             routes[routeIndex].isMuted = savedMute
 
             if entry["allSpeakers"] as? Bool == true {
-                routes[routeIndex].outputDevice = nil
+                routes[routeIndex].outputDevices = []
                 routes[routeIndex].routeToAllSpeakers = true
                 applyRoute(routes[routeIndex])
                 continue
             }
 
-            let savedUID = entry["deviceUID"] as? String
-            let savedID = (entry["deviceID"] as? NSNumber)?.uint32Value
-            let savedName = entry["deviceName"] as? String
+            var matchedDevices: [AudioDevice] = []
+            if let savedDevices = entry["devices"] as? [[String: Any]] {
+                for deviceEntry in savedDevices {
+                    if let matched = resolveDevice(from: deviceEntry),
+                       !matchedDevices.contains(where: { $0.id == matched.id }) {
+                        matchedDevices.append(matched)
+                    }
+                }
+            } else if let matched = resolveDevice(from: entry) {
+                // Backwards compatibility with legacy single-device saved route format
+                matchedDevices.append(matched)
+            }
 
-            let matchedDevice =
-                savedUID.flatMap { uid in outputDevices.first(where: { $0.uid == uid }) } ??
-                savedID.flatMap { id in outputDevices.first(where: { $0.id == id }) } ??
-                savedName.flatMap { name in outputDevices.first(where: { $0.name == name }) }
-
-            guard let device = matchedDevice else {
-                AppLog.routing.info("Saved device '\(savedName ?? "unknown", privacy: .public)' not connected — skipping \(bundleID, privacy: .public)")
+            guard !matchedDevices.isEmpty else {
+                AppLog.routing.info("No saved output devices connected — skipping \(bundleID, privacy: .public)")
                 continue
             }
 
-            routes[routeIndex].outputDevice = device
+            routes[routeIndex].outputDevices = matchedDevices
             routes[routeIndex].routeToAllSpeakers = false
             applyRoute(routes[routeIndex])
         }

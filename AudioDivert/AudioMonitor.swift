@@ -85,24 +85,38 @@ final class AudioMonitor: NSObject, ObservableObject {
         let previousDeviceIDs = Set(audioManager.outputDevices.map(\.id))
         let currentDeviceIDs = Set(AudioObjectID.allDeviceIDs())
 
-        var didClearRoute = false
-        for route in audioManager.routes {
-            guard let device = route.outputDevice else { continue }
-            if !currentDeviceIDs.contains(device.id) {
-                AppLog.monitor.warning("Routed device unplugged: \(device.name, privacy: .public) for \(route.app.name, privacy: .public)")
+        var didModifyRoute = false
+        for route in audioManager.routes where !route.outputDevices.isEmpty {
+            let disconnected = route.outputDevices.filter { !currentDeviceIDs.contains($0.id) }
+            guard !disconnected.isEmpty else { continue }
+
+            let remaining = route.outputDevices.filter { currentDeviceIDs.contains($0.id) }
+            if let index = audioManager.routes.firstIndex(where: { $0.id == route.id }) {
+                audioManager.routes[index].outputDevices = remaining
+                didModifyRoute = true
+            }
+
+            let disconnectedNames = disconnected.map(\.name).joined(separator: ", ")
+            if remaining.isEmpty {
+                AppLog.monitor.warning("Routed device(s) unplugged: \(disconnectedNames, privacy: .public) for \(route.app.name, privacy: .public)")
                 await AudioRoutingEngine.shared.stopRouting(for: route.app)
+                showNotification(
+                    title: "Device Disconnected",
+                    message: "\(disconnectedNames) was unplugged. \(route.app.name) is back on system default."
+                )
+            } else {
+                AppLog.monitor.warning("Routed device unplugged: \(disconnectedNames, privacy: .public) for \(route.app.name, privacy: .public) — keeping \(remaining.count) speaker(s)")
                 if let index = audioManager.routes.firstIndex(where: { $0.id == route.id }) {
-                    audioManager.routes[index].outputDevice = nil
-                    didClearRoute = true
+                    audioManager.applyRoute(audioManager.routes[index])
                 }
                 showNotification(
                     title: "Device Disconnected",
-                    message: "\(device.name) was unplugged. \(route.app.name) is back on system default."
+                    message: "\(disconnectedNames) was unplugged. \(route.app.name) continues on the remaining selected speaker(s)."
                 )
             }
         }
 
-        if didClearRoute {
+        if didModifyRoute {
             audioManager.saveRoutes()
         }
 
@@ -160,7 +174,6 @@ final class AudioMonitor: NSObject, ObservableObject {
             }
 
             audioManager.routes.removeAll { $0.id == pid }
-            audioManager.runningApps.removeAll { $0.id == pid }
             audioManager.saveRoutes()
         }
     }
@@ -168,6 +181,7 @@ final class AudioMonitor: NSObject, ObservableObject {
     // MARK: - Notifications
 
     private func showNotification(title: String, message: String) {
+        guard Bundle.main.bundleIdentifier != nil else { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = message

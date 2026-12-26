@@ -287,10 +287,6 @@ final class AudioRoutingEngine: NSObject {
 
     // MARK: - CoreAudio Helpers
 
-    nonisolated func getSystemOutputDevice() -> AudioDeviceID {
-        AudioObjectID.systemObject.getUInt32Property(kAudioHardwarePropertyDefaultOutputDevice) ?? 0
-    }
-
     private func processObjectIDs(forPID pid: pid_t, bundleID: String?) -> [AudioObjectID] {
         let processIDs = AudioObjectID.allProcessObjectIDs()
         guard !processIDs.isEmpty else { return [] }

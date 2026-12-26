@@ -7,7 +7,6 @@ struct ContentView: View {
     @StateObject private var updateManager = UpdateManager.shared
     @Environment(\.colorScheme) private var colorScheme
     @State private var selectedTab: Tab = .routes
-    @State private var isPinned: Bool = false
 
     private static let appIconImage: NSImage = {
         if let iconURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
@@ -22,13 +21,6 @@ struct ContentView: View {
         case devices = "Speakers"
 
         var id: Self { self }
-
-        var symbolName: String {
-            switch self {
-            case .routes: return "macwindow.on.rectangle"
-            case .devices: return "hifispeaker.2"
-            }
-        }
     }
 
     private var activeRouteCount: Int {
@@ -74,11 +66,6 @@ struct ContentView: View {
         }
         .frame(width: 420, height: 540)
         .background(Color(nsColor: .windowBackgroundColor))
-        .onAppear {
-            if let appDelegate = NSApplication.shared.delegate as? AppDelegate {
-                isPinned = appDelegate.isPinned
-            }
-        }
     }
 
     // MARK: - Update Banner
@@ -279,20 +266,6 @@ struct ContentView: View {
             .accessibilityLabel(audioManager.isAllMuted ? "Unmute all" : "Mute all")
 
             Button {
-                isPinned.toggle()
-                if let appDelegate = NSApplication.shared.delegate as? AppDelegate {
-                    appDelegate.isPinned = isPinned
-                }
-            } label: {
-                Image(systemName: isPinned ? "pin.fill" : "pin")
-            }
-            .controlSize(.small)
-            .tint(isPinned ? .accentColor : nil)
-            .modifier(PinButtonStyle(isPinned: isPinned))
-            .help(isPinned ? "Pinned: stays open when clicking outside" : "Unpinned: closes when clicking outside")
-            .accessibilityLabel(isPinned ? "Unpin window" : "Pin window")
-
-            Button {
                 audioManager.fetchDevices()
                 audioManager.fetchRunningApps()
             } label: {
@@ -388,17 +361,19 @@ struct ContentView: View {
                                 isPlaying: audioManager.isPlayingAudio(for: route.app),
                                 isMultiSpeakerActive: audioManager.allSpeakersMode,
                                 multiSpeakerCount: audioManager.selectedOutputDevices.count,
-                                onSelectionChanged: { selection in
+                                onSelectDefault: {
                                     withAnimation(.easeInOut(duration: 0.16)) {
-                                        switch selection {
-                                        case .systemDefault:
-                                            audioManager.setRouteDevice(nil, for: route.id)
-                                        case .allSpeakers:
-                                            audioManager.setRouteAllSpeakers(for: route.id)
-                                        case .device(let deviceID):
-                                            let device = audioManager.outputDevices.first(where: { $0.id == deviceID })
-                                            audioManager.setRouteDevice(device, for: route.id)
-                                        }
+                                        audioManager.setRouteDefault(for: route.id)
+                                    }
+                                },
+                                onSelectAllSpeakers: {
+                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                        audioManager.setRouteAllSpeakers(for: route.id)
+                                    }
+                                },
+                                onToggleDevice: { device in
+                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                        audioManager.toggleRouteDevice(device, for: route.id)
                                     }
                                 },
                                 onVolumeChanged: { vol in
@@ -490,37 +465,19 @@ private struct MuteAllButtonStyle: ViewModifier {
     }
 }
 
-private struct PinButtonStyle: ViewModifier {
-    let isPinned: Bool
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if isPinned {
-            content.buttonStyle(.borderedProminent)
-        } else {
-            content.buttonStyle(.borderless)
-        }
-    }
-}
-
-// MARK: - Route Selection Model
-
-private enum RouteSelection: Hashable {
-    case systemDefault
-    case allSpeakers
-    case device(AudioDeviceID)
-}
-
 // MARK: - App Route Row
 
 private struct AppRouteRow: View {
     @Environment(\.colorScheme) private var colorScheme
+    @State private var showingSpeakerPopover = false
     let route: AppAudioRoute
     let devices: [AudioDevice]
     let isPlaying: Bool
     let isMultiSpeakerActive: Bool
     let multiSpeakerCount: Int
-    let onSelectionChanged: (RouteSelection) -> Void
+    let onSelectDefault: () -> Void
+    let onSelectAllSpeakers: () -> Void
+    let onToggleDevice: (AudioDevice) -> Void
     let onVolumeChanged: (Float) -> Void
     let onMuteToggled: () -> Void
 
@@ -550,13 +507,13 @@ private struct AppRouteRow: View {
             : Color.accentColor.opacity(0.14)
     }
 
-    private var currentSelection: RouteSelection {
-        if route.routeToAllSpeakers {
-            return .allSpeakers
-        } else if let device = route.outputDevice {
-            return .device(device.id)
+    private var buttonIconName: String {
+        if route.routeToAllSpeakers || route.outputDevices.count > 1 {
+            return "speaker.wave.3.fill"
+        } else if let device = route.outputDevices.first {
+            return transportSymbol(for: device.transportType)
         } else {
-            return .systemDefault
+            return "speaker.wave.2"
         }
     }
 
@@ -602,26 +559,43 @@ private struct AppRouteRow: View {
                             .background(badgeBackground, in: .capsule)
                             .help("Controlled by Multi-Speaker. Turn Multi-Speaker off to route individually.")
                     } else {
-                        Picker(
-                            "Output for \(route.app.name)",
-                            selection: Binding(
-                                get: { currentSelection },
-                                set: { onSelectionChanged($0) }
-                            )
-                        ) {
-                            Text("Default").tag(RouteSelection.systemDefault)
-                            Label("All Selected", systemImage: "speaker.wave.3.fill")
-                                .tag(RouteSelection.allSpeakers)
-                            Divider()
-                            ForEach(devices) { device in
-                                Label(device.name, systemImage: transportSymbol(for: device.transportType))
-                                    .tag(RouteSelection.device(device.id))
+                        Button {
+                            showingSpeakerPopover.toggle()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: buttonIconName)
+                                    .font(.caption)
+                                    .foregroundStyle(isRouted ? Color.accentColor : .secondary)
+                                Text(route.routeSummary)
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Spacer(minLength: 2)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
                             }
+                            .frame(width: 140)
                         }
-                        .pickerStyle(.menu)
-                        .labelsHidden()
+                        .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .frame(width: 152)
+                        .help("Choose one or more speakers for \(route.app.name)")
+                        .popover(isPresented: $showingSpeakerPopover, arrowEdge: .bottom) {
+                            SpeakerMultiSelectPopover(
+                                appName: route.app.name,
+                                route: route,
+                                devices: devices,
+                                onSelectDefault: {
+                                    onSelectDefault()
+                                    showingSpeakerPopover = false
+                                },
+                                onSelectAllSpeakers: {
+                                    onSelectAllSpeakers()
+                                    showingSpeakerPopover = false
+                                },
+                                onToggleDevice: onToggleDevice
+                            )
+                        }
                     }
                 }
 
@@ -644,8 +618,9 @@ private struct AppRouteRow: View {
     @ViewBuilder
     private var subtitleView: some View {
         if isMultiSpeakerActive {
-            if let savedDevice = route.outputDevice {
-                Text("Saved: \(savedDevice.name)")
+            if !route.outputDevices.isEmpty {
+                let names = route.outputDevices.map(\.name).joined(separator: ", ")
+                Text("Saved: \(names)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -670,6 +645,104 @@ private struct AppRouteRow: View {
     }
 }
 
+// MARK: - Per-App Multi-Speaker Popover
+
+private struct SpeakerMultiSelectPopover: View {
+    let appName: String
+    let route: AppAudioRoute
+    let devices: [AudioDevice]
+    let onSelectDefault: () -> Void
+    let onSelectAllSpeakers: () -> Void
+    let onToggleDevice: (AudioDevice) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Output for \(appName)")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+                .padding(.top, 2)
+
+            Button {
+                onSelectDefault()
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: !route.isRouted ? "checkmark" : "")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 14)
+                    Image(systemName: "speaker.wave.2")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 16)
+                    Text("System Default")
+                        .font(.callout)
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+
+            Button {
+                onSelectAllSpeakers()
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: route.routeToAllSpeakers ? "checkmark" : "")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 14)
+                    Image(systemName: "speaker.wave.3.fill")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 16)
+                    Text("All Selected Speakers")
+                        .font(.callout)
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+
+            Divider()
+                .padding(.vertical, 2)
+
+            if devices.isEmpty {
+                Text("No output speakers connected")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+            } else {
+                ForEach(devices) { device in
+                    let isSelected = !route.routeToAllSpeakers && route.outputDevices.contains(where: { $0.id == device.id })
+                    Toggle(
+                        isOn: Binding(
+                            get: { isSelected },
+                            set: { _ in onToggleDevice(device) }
+                        )
+                    ) {
+                        HStack(spacing: 6) {
+                            Image(systemName: transportSymbol(for: device.transportType))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 16)
+                            Text(device.name)
+                                .font(.callout)
+                                .lineLimit(1)
+                        }
+                    }
+                    .toggleStyle(.checkbox)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                }
+            }
+        }
+        .padding(10)
+        .frame(minWidth: 230, maxWidth: 280)
+    }
+}
+
 // MARK: - Device Row
 
 private struct DeviceRow: View {
@@ -677,10 +750,6 @@ private struct DeviceRow: View {
     @ObservedObject var audioManager: AudioManager
     @State private var volume: Float = 0.75
     @State private var isMuted = false
-
-    private var isPrimary: Bool {
-        audioManager.primaryDeviceID == device.id
-    }
 
     private var isSelected: Bool {
         audioManager.selectedSpeakerIDs.contains(device.id)
@@ -707,7 +776,7 @@ private struct DeviceRow: View {
 
                     Image(systemName: transportSymbol(for: device.transportType))
                         .font(.body)
-                        .foregroundStyle(isPrimary ? Color.accentColor : .secondary)
+                        .foregroundStyle(isSelected ? Color.accentColor : .secondary)
                         .frame(width: 22)
 
                     VStack(alignment: .leading, spacing: 1) {
@@ -734,16 +803,6 @@ private struct DeviceRow: View {
                     }
 
                     Spacer()
-
-                    Button {
-                        audioManager.setPrimaryDevice(device.id)
-                    } label: {
-                        Image(systemName: isPrimary ? "star.fill" : "star")
-                            .foregroundStyle(isPrimary ? .orange : .secondary)
-                    }
-                    .buttonStyle(.borderless)
-                    .help(isPrimary ? "Primary speaker" : "Set as primary speaker")
-                    .accessibilityLabel(isPrimary ? "Primary speaker" : "Set \(device.name) as primary speaker")
                 }
 
                 Divider()
