@@ -39,6 +39,20 @@ Because it uses macOS 14.2's native `AudioHardwareCreateProcessTap` (`CATapDescr
 
 ## Installation
 
+### Homebrew (Recommended)
+
+```bash
+brew tap gauravvyadav/tap
+brew trust gauravvyadav/tap
+brew install --cask gauravvyadav/tap/audiodivert
+```
+
+To update later:
+
+```bash
+brew upgrade --cask audiodivert
+```
+
 ### Download Release
 
 1. Download `AudioDivert.zip` from the [latest release](https://github.com/gauravvyadav/AudioDivert/releases/latest).
